@@ -1,0 +1,418 @@
+{% extends "admin/base_site.html" %}
+{% load i18n %}
+
+{% block title %}{{ title }} | {{ site_title }}{% endblock %}
+
+{% block extrastyle %}
+{{ block.super }}
+<style>
+  html, body {
+    background: #f3f6fb !important;
+  }
+  #content {
+    padding: 0 !important;
+    margin: 0 !important;
+    background: transparent !important;
+  }
+  .fb-dash {
+    box-sizing: border-box;
+    min-height: 100vh;
+    padding: 28px 30px 44px;
+    color: #0f172a;
+    font-family: "Microsoft YaHei", "PingFang SC", "Segoe UI", sans-serif;
+    background:
+      radial-gradient(900px 420px at 100% -10%, rgba(16, 185, 129, 0.14), transparent 60%),
+      #f3f6fb;
+  }
+  .fb-dash * {
+    box-sizing: border-box;
+  }
+  .fb-head {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 16px;
+    align-items: flex-end;
+    justify-content: space-between;
+    margin-bottom: 22px;
+  }
+  .fb-eyebrow {
+    margin: 0 0 8px;
+    color: #059669;
+    font-size: 12px;
+    font-weight: 700;
+    letter-spacing: 0.14em;
+    text-transform: uppercase;
+  }
+  .fb-head h1 {
+    margin: 0;
+    color: #0f172a;
+    font-size: 28px;
+    font-weight: 800;
+    letter-spacing: 0.01em;
+  }
+  .fb-sub {
+    margin: 8px 0 0;
+    color: #64748b;
+    font-size: 13px;
+    line-height: 1.7;
+  }
+  .fb-sub code {
+    padding: 2px 7px;
+    border-radius: 6px;
+    background: rgba(16, 185, 129, 0.12);
+    color: #047857;
+    font-size: 12px;
+    font-weight: 700;
+  }
+  .fb-actions {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 10px;
+  }
+  .fb-btn {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    height: 38px;
+    padding: 0 18px;
+    border-radius: 10px;
+    background: linear-gradient(135deg, #10b981, #059669);
+    color: #fff !important;
+    font-size: 13px;
+    font-weight: 700;
+    text-decoration: none;
+    box-shadow: 0 8px 18px rgba(5, 150, 105, 0.25);
+    transition: transform 0.18s ease, box-shadow 0.18s ease;
+  }
+  .fb-btn:hover {
+    transform: translateY(-1px);
+    box-shadow: 0 10px 22px rgba(5, 150, 105, 0.32);
+  }
+  .fb-btn-ghost {
+    background: #fff;
+    color: #334155 !important;
+    border: 1px solid #dbe3ee;
+    box-shadow: 0 1px 2px rgba(15, 23, 42, 0.05);
+  }
+  .fb-cards {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(200px, 1fr));
+    gap: 16px;
+    margin-bottom: 18px;
+  }
+  .fb-card {
+    position: relative;
+    overflow: hidden;
+    padding: 20px 22px;
+    border: 1px solid #e5ecf5;
+    border-radius: 14px;
+    background: #fff;
+    box-shadow: 0 6px 20px rgba(15, 23, 42, 0.05);
+  }
+  .fb-card::after {
+    content: "";
+    position: absolute;
+    right: -28px;
+    top: -28px;
+    width: 92px;
+    height: 92px;
+    border-radius: 50%;
+    background: radial-gradient(circle, rgba(16, 185, 129, 0.18), transparent 70%);
+  }
+  .fb-card-label {
+    margin: 0 0 10px;
+    color: #64748b;
+    font-size: 13px;
+    font-weight: 600;
+  }
+  .fb-card-value {
+    margin: 0;
+    color: #0f172a;
+    font-size: 30px;
+    font-weight: 800;
+    line-height: 1.1;
+  }
+  .fb-card-value small {
+    margin-left: 4px;
+    color: #94a3b8;
+    font-size: 13px;
+    font-weight: 600;
+  }
+  .fb-card-foot {
+    margin: 10px 0 0;
+    color: #94a3b8;
+    font-size: 12px;
+  }
+  .fb-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(320px, 1fr));
+    gap: 16px;
+    margin-bottom: 18px;
+  }
+  .fb-panel {
+    padding: 22px 24px;
+    border: 1px solid #e5ecf5;
+    border-radius: 14px;
+    background: #fff;
+    box-shadow: 0 6px 20px rgba(15, 23, 42, 0.05);
+  }
+  .fb-panel h2 {
+    margin: 0 0 18px;
+    color: #0f172a;
+    font-size: 16px;
+    font-weight: 800;
+  }
+  .fb-panel-head {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+    align-items: baseline;
+    justify-content: space-between;
+    margin-bottom: 14px;
+  }
+  .fb-panel-head h2 {
+    margin: 0;
+  }
+  .fb-panel-head span {
+    color: #94a3b8;
+    font-size: 12px;
+  }
+  .fb-bar-row {
+    display: grid;
+    grid-template-columns: 92px 1fr 104px;
+    gap: 12px;
+    align-items: center;
+    margin-bottom: 14px;
+    font-size: 13px;
+  }
+  .fb-bar-row:last-child {
+    margin-bottom: 0;
+  }
+  .fb-bar-label {
+    overflow: hidden;
+    color: #334155;
+    font-weight: 600;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .fb-bar-track {
+    height: 9px;
+    overflow: hidden;
+    border-radius: 999px;
+    background: #eef2f7;
+  }
+  .fb-bar-fill {
+    display: block;
+    height: 100%;
+    min-width: 0;
+    border-radius: 999px;
+    background: linear-gradient(90deg, #34d399, #059669);
+    transition: width 0.5s ease;
+  }
+  .fb-bar-row:nth-child(odd) .fb-bar-fill {
+    background: linear-gradient(90deg, #38bdf8, #0284c7);
+  }
+  .fb-bar-value {
+    color: #64748b;
+    font-variant-numeric: tabular-nums;
+    text-align: right;
+    white-space: nowrap;
+  }
+  .fb-table-wrap {
+    width: 100%;
+    overflow-x: auto;
+    border: 1px solid #eef2f7;
+    border-radius: 10px;
+  }
+  .fb-dash .fb-table {
+    width: 100%;
+    min-width: 760px;
+    margin: 0;
+    border-collapse: collapse;
+    background: #fff;
+    font-size: 13px;
+  }
+  .fb-dash .fb-table th {
+    padding: 11px 14px;
+    border: none;
+    border-bottom: 1px solid #eef2f7;
+    background: #f8fafc;
+    color: #64748b;
+    font-size: 12px;
+    font-weight: 700;
+    text-align: left;
+    white-space: nowrap;
+  }
+  .fb-dash .fb-table td {
+    padding: 12px 14px;
+    border: none;
+    border-bottom: 1px solid #f1f5f9;
+    color: #334155;
+    vertical-align: top;
+    line-height: 1.65;
+  }
+  .fb-dash .fb-table tr:last-child td {
+    border-bottom: none;
+  }
+  .fb-dash .fb-table tbody tr:hover {
+    background: #f8fdfb;
+  }
+  .fb-dash .fb-table a {
+    color: #059669;
+    font-weight: 800;
+    text-decoration: none;
+  }
+  .fb-tag {
+    display: inline-block;
+    padding: 3px 9px;
+    border-radius: 999px;
+    background: rgba(16, 185, 129, 0.11);
+    color: #047857;
+    font-size: 12px;
+    font-weight: 700;
+    white-space: nowrap;
+  }
+  .fb-stars {
+    color: #d97706;
+    font-weight: 700;
+    white-space: nowrap;
+  }
+  .fb-content {
+    min-width: 220px;
+    max-width: 460px;
+  }
+  .fb-empty {
+    padding: 34px 16px;
+    border: 1px dashed #cbd5e1;
+    border-radius: 10px;
+    background: #f8fafc;
+    color: #64748b;
+    font-size: 13px;
+    text-align: center;
+  }
+  @media (max-width: 640px) {
+    .fb-dash {
+      padding: 18px 14px 30px;
+    }
+    .fb-head h1 {
+      font-size: 23px;
+    }
+    .fb-bar-row {
+      grid-template-columns: 76px 1fr;
+    }
+    .fb-bar-value {
+      grid-column: 1 / -1;
+      text-align: left;
+    }
+  }
+</style>
+{% endblock %}
+
+{% block content %}
+<div class="fb-dash">
+  <div class="fb-head">
+    <div>
+      <p class="fb-eyebrow">FEEDBACK · YI-JIAN</p>
+      <h1>反馈数据概览</h1>
+      <p class="fb-sub">
+        实时读取 SQLite 数据表 <code>yi-jian</code> 中的真实反馈记录，以下统计与明细均来自数据库。
+      </p>
+    </div>
+    <div class="fb-actions">
+      <a class="fb-btn fb-btn-ghost" href="{{ feedback_changelist_url }}">查看反馈列表</a>
+      <a class="fb-btn" href="{{ feedback_add_url }}">新增反馈</a>
+    </div>
+  </div>
+
+  <div class="fb-cards">
+    <div class="fb-card">
+      <p class="fb-card-label">反馈总数</p>
+      <p class="fb-card-value">{{ total }}<small>条</small></p>
+      <p class="fb-card-foot">来自 yi-jian 表的全部记录</p>
+    </div>
+    <div class="fb-card">
+      <p class="fb-card-label">平均满意度</p>
+      <p class="fb-card-value">{{ avg_rating }}<small>/ 5 星</small></p>
+      <p class="fb-card-foot">按全部反馈的满意度计算</p>
+    </div>
+    <div class="fb-card">
+      <p class="fb-card-label">满意率（4–5 星）</p>
+      <p class="fb-card-value">{{ positive_rate }}<small>%</small></p>
+      <p class="fb-card-foot">4 至 5 星反馈占全部反馈的比例</p>
+    </div>
+    <div class="fb-card">
+      <p class="fb-card-label">已覆盖反馈类型</p>
+      <p class="fb-card-value">{{ type_coverage }}<small>类</small></p>
+      <p class="fb-card-foot">有记录的类型数量</p>
+    </div>
+  </div>
+
+  <div class="fb-grid">
+    <div class="fb-panel">
+      <h2>反馈类型分布</h2>
+      {% for row in type_rows %}
+      <div class="fb-bar-row">
+        <span class="fb-bar-label" title="{{ row.label }}">{{ row.label }}</span>
+        <span class="fb-bar-track">
+          <span class="fb-bar-fill" style="width: {{ row.percent }}%"></span>
+        </span>
+        <span class="fb-bar-value">{{ row.count }} 条 · {{ row.percent }}%</span>
+      </div>
+      {% endfor %}
+    </div>
+    <div class="fb-panel">
+      <h2>满意度分布</h2>
+      {% for row in rating_rows %}
+      <div class="fb-bar-row">
+        <span class="fb-bar-label" title="{{ row.label }}">{{ row.score }} 星</span>
+        <span class="fb-bar-track">
+          <span class="fb-bar-fill" style="width: {{ row.percent }}%"></span>
+        </span>
+        <span class="fb-bar-value">{{ row.count }} 条 · {{ row.percent }}%</span>
+      </div>
+      {% endfor %}
+    </div>
+  </div>
+
+  <div class="fb-panel">
+    <div class="fb-panel-head">
+      <h2>最新反馈</h2>
+      <span>按编号倒序显示最近 10 条真实记录</span>
+    </div>
+    {% if recent %}
+    <div class="fb-table-wrap">
+      <table class="fb-table">
+        <thead>
+          <tr>
+            <th>编号</th>
+            <th>称呼</th>
+            <th>联系方式</th>
+            <th>反馈类型</th>
+            <th>满意度</th>
+            <th>反馈说明</th>
+          </tr>
+        </thead>
+        <tbody>
+          {% for item in recent %}
+          <tr>
+            <td>
+              <a href="{% url 'admin:core_feedback_change' item.id %}">#{{ item.id }}</a>
+            </td>
+            <td>{{ item.name }}</td>
+            <td>{{ item.contact }}</td>
+            <td><span class="fb-tag">{{ item.feedback_type }}</span></td>
+            <td class="fb-stars" title="{{ item.get_satisfaction_display }}">{{ item.satisfaction }} 星</td>
+            <td class="fb-content">{{ item.content }}</td>
+          </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+    {% else %}
+    <div class="fb-empty">
+      暂无反馈数据。通过前台「意见反馈」页面提交，或点击上方「新增反馈」录入后，将实时显示在这里。
+    </div>
+    {% endif %}
+  </div>
+</div>
+{% endblock %}

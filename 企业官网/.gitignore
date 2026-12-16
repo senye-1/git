@@ -1,0 +1,28 @@
+# Python 虚拟环境与缓存
+.venv/
+__pycache__/
+*.py[cod]
+*$py.class
+
+# 本地运行数据（数据库、自动导出的反馈表）
+db.sqlite3
+db.sqlite3-journal
+意见反馈.csv
+
+# 前端依赖与构建产物
+frontend/node_modules/
+frontend/dist/
+
+# 浏览器调试配置/临时资料
+.edge-profile/
+logo/drafts/
+
+# 临时文件与本地配置
+a
+logo/probe.txt
+*.log
+.env
+.env.*
+.DS_Store
+Thumbs.db
+.idea/

@@ -1,0 +1,49 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" width="64" height="64" role="img" aria-labelledby="logoTitle logoDesc">
+  <title id="logoTitle">育苗智眼 标识图形（浅底深绿）</title>
+  <desc id="logoDesc">单色版标识，用于印刷、雕刻、刺绣或单色界面。</desc>
+  <defs>
+    <linearGradient id="tileBg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#174E3E"/>
+      <stop offset="0.52" stop-color="#0A2E25"/>
+      <stop offset="1" stop-color="#03140F"/>
+    </linearGradient>
+    <radialGradient id="tileGlow" cx="0.2" cy="0.06" r="0.9">
+      <stop offset="0" stop-color="#FFFFFF" stop-opacity="0.2"/>
+      <stop offset="0.5" stop-color="#FFFFFF" stop-opacity="0.03"/>
+      <stop offset="1" stop-color="#FFFFFF" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="tileEdge" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#EAFFF5" stop-opacity="0.42"/>
+      <stop offset="0.48" stop-color="#EAFFF5" stop-opacity="0.08"/>
+      <stop offset="1" stop-color="#76F2C1" stop-opacity="0.2"/>
+    </linearGradient>
+    <linearGradient id="leafTop" x1="0" y1="0" x2="1" y2="0.55">
+      <stop offset="0" stop-color="#EEFFF6"/>
+      <stop offset="0.44" stop-color="#80F3C8"/>
+      <stop offset="1" stop-color="#2BC996"/>
+    </linearGradient>
+    <linearGradient id="leafBottom" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#68F3CE"/>
+      <stop offset="1" stop-color="#26B7D9"/>
+    </linearGradient>
+    <linearGradient id="pupilFill" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#FFFFFF"/>
+      <stop offset="1" stop-color="#A6F6D3"/>
+    </linearGradient>
+    <linearGradient id="pupilEdge" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#FFFFFF" stop-opacity="0.35"/>
+      <stop offset="1" stop-color="#0A2B21" stop-opacity="0.35"/>
+    </linearGradient>
+    <mask id="pupilGap" maskUnits="userSpaceOnUse" x="0" y="0" width="64" height="64">
+      <rect x="0" y="0" width="64" height="64" fill="#FFFFFF"/>
+      <circle cx="32" cy="31.5" r="10.7" fill="#000000"/>
+    </mask>
+  </defs>
+  <g transform="rotate(-10 32 32)" fill="#0B3329">
+    <g mask="url(#pupilGap)">
+      <path d="M6 32C16 9 44 7 58 28C44 20 23 22 6 32Z"/>
+      <path d="M6 32C22 54 44 55 58 28C42 43 21 43 6 32Z"/>
+    </g>
+    <circle cx="32" cy="31.5" r="8.6"/>
+  </g>
+</svg>
