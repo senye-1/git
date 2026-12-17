@@ -1,6 +1,14 @@
 <script setup>
-import { computed, onUnmounted, reactive, ref, watch } from 'vue'
+import { computed, onMounted, onUnmounted, reactive, ref, watch } from 'vue'
 import UiIcon from '@/components/UiIcon.vue'
+import {
+  createPart,
+  deletePart,
+  getParts,
+  getSession,
+  importLegacyParts,
+  updatePart,
+} from '@/api/sitecontent'
 
 const categories = [
   { key: 'all', label: '全部零件' },
@@ -23,106 +31,8 @@ const iconOptions = [
   { name: 'flask', label: '水肥 / 化学' },
 ]
 
-const defaultParts = [
-  {
-    id: 'p-camera',
-    name: '多光谱相机模组',
-    model: 'AI-4MS',
-    cat: 'sensor',
-    icon: 'camera',
-    specs: ['4 波段 450–850nm', '2000 万像素 · 自动对焦'],
-  },
-  {
-    id: 'p-sht40',
-    name: '温湿度传感器',
-    model: 'SHT-40',
-    cat: 'sensor',
-    icon: 'temp',
-    specs: ['温度精度 ±0.2°C', '湿度精度 ±2%RH'],
-  },
-  {
-    id: 'p-co2',
-    name: 'CO₂ 传感器',
-    model: 'MH-Z19C',
-    cat: 'sensor',
-    icon: 'wind',
-    specs: ['量程 0–5000 ppm', 'NDIR 红外原理'],
-  },
-  {
-    id: 'p-light',
-    name: '光照传感器',
-    model: 'BH1750',
-    cat: 'sensor',
-    icon: 'sun',
-    specs: ['量程 1–65535 lx', 'I²C 数字输出'],
-  },
-  {
-    id: 'p-soil',
-    name: '土壤温湿度 / EC 三合一探头',
-    model: 'SOIL-RS3',
-    cat: 'sensor',
-    icon: 'drop',
-    specs: ['RS485 Modbus 接口', 'EC 量程 0–20 mS/cm'],
-  },
-  {
-    id: 'p-light-board',
-    name: '全光谱补光灯板 50W',
-    model: 'GL-50',
-    cat: 'actuator',
-    icon: 'sun',
-    specs: ['红蓝配比可调', '高 PPFD 输出'],
-  },
-  {
-    id: 'p-fan',
-    name: '直流循环风机',
-    model: 'FAN-12D',
-    cat: 'actuator',
-    icon: 'wind',
-    specs: ['12V / 24V 可选', '低噪大风量'],
-  },
-  {
-    id: 'p-mist',
-    name: '智能加湿雾化模块',
-    model: 'MIST-3L',
-    cat: 'actuator',
-    icon: 'drop',
-    specs: ['雾化量 3 L/h', '缺水自动保护'],
-  },
-  {
-    id: 'p-mainboard',
-    name: '环控主控板',
-    model: 'ESP32-S3',
-    cat: 'controller',
-    icon: 'cpu',
-    specs: ['Wi-Fi + BLE + 4G 扩展', '最多 32 路 IO'],
-  },
-  {
-    id: 'p-rs485',
-    name: 'RS485 多路采集板',
-    model: 'RS485-8CH',
-    cat: 'controller',
-    icon: 'layers',
-    specs: ['8 路差分输入', 'Modbus RTU 协议'],
-  },
-  {
-    id: 'p-frame',
-    name: '铝型材苗床支架',
-    model: 'BED-AL',
-    cat: 'structure',
-    icon: 'box',
-    specs: ['阳极氧化铝材', '尺寸可定制'],
-  },
-  {
-    id: 'p-driver',
-    name: '补光驱动电源 100W',
-    model: 'LED-DR100',
-    cat: 'structure',
-    icon: 'spark',
-    specs: ['恒流输出', '防雨灌胶工艺'],
-  },
-]
-
 const PART_STORAGE_KEY = 'seedling-parts-v1'
+const PART_MIGRATION_KEY = 'seedling-parts-server-v1'
 
 const categoryLabels = {
   sensor: '感知传感器',
@@ -130,8 +40,6 @@ const categoryLabels = {
   controller: '主控与采集',
   structure: '结构与配套',
 }
-
-const clone = (value) => JSON.parse(JSON.stringify(value))
 
 function normalizePart(part) {
   if (!part || typeof part !== 'object') return null
@@ -146,17 +54,75 @@ function normalizePart(part) {
   }
 }
 
-function loadParts() {
+const parts = ref([])
+const loading = ref(true)
+const loadError = ref('')
+const canEdit = ref(false)
+const saving = ref(false)
+const deleteTarget = ref(null)
+const deleting = ref(false)
+const deleteError = ref('')
+
+function readLegacyParts() {
   try {
-    const raw = JSON.parse(localStorage.getItem(PART_STORAGE_KEY) || 'null')
-    if (Array.isArray(raw)) return raw.map(normalizePart).filter(Boolean)
+    const rawText = localStorage.getItem(PART_STORAGE_KEY)
+    if (rawText === null) return null
+    const raw = JSON.parse(rawText)
+    return Array.isArray(raw) ? raw.map(normalizePart).filter(Boolean) : null
   } catch {
-    /* 数据损坏时回退到默认零件 */
+    return null
   }
-  return clone(defaultParts)
 }
 
-const parts = ref(loadParts())
+function hasMigrationMarker() {
+  try {
+    return localStorage.getItem(PART_MIGRATION_KEY) === '1'
+  } catch {
+    return true
+  }
+}
+
+function setMigrationMarker() {
+  try {
+    localStorage.setItem(PART_MIGRATION_KEY, '1')
+  } catch {
+    /* 本地存储不可用时忽略 */
+  }
+}
+
+async function loadContent() {
+  loading.value = true
+  loadError.value = ''
+  const [sessionResult, partsResult] = await Promise.allSettled([getSession(), getParts()])
+  let items = []
+  let loaded = false
+  if (partsResult.status === 'fulfilled') {
+    items = (partsResult.value.items || []).map(normalizePart).filter(Boolean)
+    loaded = true
+  } else {
+    loadError.value = partsResult.reason?.message || '零件加载失败，请稍后重试'
+  }
+  canEdit.value = sessionResult.status === 'fulfilled' && Boolean(sessionResult.value?.can_edit?.parts)
+
+  if (loaded && canEdit.value && !hasMigrationMarker()) {
+    const legacy = readLegacyParts()
+    if (legacy !== null) {
+      try {
+        const result = await importLegacyParts(legacy)
+        items = (result.items || []).map(normalizePart).filter(Boolean)
+        setMigrationMarker()
+      } catch {
+        /* 旧浏览器数据导入失败时以后台数据为准，下次加载重试 */
+      }
+    } else {
+      setMigrationMarker()
+    }
+  }
+
+  parts.value = items
+  loading.value = false
+}
+
 const activeCat = ref('all')
 const keyword = ref('')
 const editorOpen = ref(false)
@@ -192,15 +158,8 @@ function resetFilters() {
   keyword.value = ''
 }
 
-function persistParts() {
-  try {
-    localStorage.setItem(PART_STORAGE_KEY, JSON.stringify(parts.value))
-  } catch {
-    /* 本地存储不可用时仅保留本次会话修改 */
-  }
-}
-
 function openCreate() {
+  if (!canEdit.value) return
   editingId.value = null
   Object.assign(draft, { name: '', model: '', cat: 'sensor', icon: 'box', specsText: '' })
   editorError.value = ''
@@ -208,6 +167,7 @@ function openCreate() {
 }
 
 function openEdit(part) {
+  if (!canEdit.value) return
   editingId.value = part.id
   Object.assign(draft, {
     name: part.name,
@@ -220,49 +180,92 @@ function openEdit(part) {
   editorOpen.value = true
 }
 
-function savePart() {
+async function savePart() {
+  if (saving.value) return
+  if (!canEdit.value) {
+    editorError.value = '请先登录后台管理员账号'
+    return
+  }
   const name = draft.name.trim()
   if (!name) {
     editorError.value = '请填写零件名称'
     return
   }
-  const payload = normalizePart({
-    id: editingId.value || undefined,
+  const payload = {
     name,
-    model: draft.model,
+    model: String(draft.model || '').trim(),
     cat: draft.cat,
     icon: draft.icon,
     specs: String(draft.specsText || '')
       .split('\n')
       .map((line) => line.trim())
       .filter(Boolean),
-  })
-  if (editingId.value) {
-    const idx = parts.value.findIndex((p) => p.id === editingId.value)
-    if (idx !== -1) parts.value[idx] = payload
-  } else {
-    parts.value.unshift(payload)
   }
-  persistParts()
-  editorOpen.value = false
-  editorError.value = ''
+  saving.value = true
+  try {
+    const result = editingId.value ? await updatePart(editingId.value, payload) : await createPart(payload)
+    const saved = normalizePart(result.item)
+    if (!saved) throw new Error('服务器返回的数据格式不正确')
+    if (editingId.value) {
+      const idx = parts.value.findIndex((p) => p.id === editingId.value)
+      if (idx !== -1) parts.value[idx] = saved
+      else parts.value.unshift(saved)
+    } else {
+      parts.value.unshift(saved)
+    }
+    editorOpen.value = false
+    editorError.value = ''
+  } catch (err) {
+    editorError.value = err?.message || '保存失败，请稍后重试'
+  } finally {
+    saving.value = false
+  }
 }
 
-function removePart(part) {
-  if (!window.confirm(`确定删除零件“${part.name}”吗？`)) return
-  parts.value = parts.value.filter((item) => item.id !== part.id)
-  persistParts()
+function askRemovePart(part) {
+  if (!canEdit.value) return
+  deleteError.value = ''
+  deleteTarget.value = part
 }
 
-watch(editorOpen, (open) => {
-  document.body.style.overflow = open ? 'hidden' : ''
+function closeDeleteDialog() {
+  if (deleting.value) return
+  deleteTarget.value = null
+  deleteError.value = ''
+}
+
+async function confirmRemovePart() {
+  const part = deleteTarget.value
+  if (!part || deleting.value || !canEdit.value) return
+  deleting.value = true
+  deleteError.value = ''
+  try {
+    await deletePart(part.id)
+    parts.value = parts.value.filter((item) => item.id !== part.id)
+    deleteTarget.value = null
+  } catch (err) {
+    deleteError.value = err?.message || '删除失败，请稍后重试'
+  } finally {
+    deleting.value = false
+  }
+}
+
+watch([editorOpen, deleteTarget], ([editor, target]) => {
+  document.body.style.overflow = editor || target ? 'hidden' : ''
 })
 
 function onKeydown(e) {
-  if (e.key === 'Escape') editorOpen.value = false
+  if (e.key !== 'Escape') return
+  if (deleteTarget.value) {
+    if (!deleting.value) closeDeleteDialog()
+    return
+  }
+  if (editorOpen.value) editorOpen.value = false
 }
 
 window.addEventListener('keydown', onKeydown)
+
+onMounted(loadContent)
 
 onUnmounted(() => {
   window.removeEventListener('keydown', onKeydown)
@@ -320,12 +323,26 @@ onUnmounted(() => {
           </div>
         </div>
 
+        <div v-if="loading" class="empty glass rise">
+          <span class="empty-icon"><UiIcon name="spark" :size="28" /></span>
+          <h3>正在加载零件</h3>
+          <p>正在读取后台数据，请稍候…</p>
+        </div>
+
+        <div v-else-if="loadError" class="empty glass rise">
+          <span class="empty-icon"><UiIcon name="alert" :size="28" /></span>
+          <h3>零件加载失败</h3>
+          <p>{{ loadError }}</p>
+          <button class="btn btn-primary btn-sm" type="button" @click="loadContent">重新加载</button>
+        </div>
+
+        <template v-else>
         <div class="result-row">
           <p class="result-line">
             找到 <strong>{{ filtered.length }}</strong> 个零件
             <template v-if="keyword">，关键词“{{ keyword }}”</template>
           </p>
-          <button class="btn btn-primary btn-sm" type="button" @click="openCreate">
+          <button v-if="canEdit" class="btn btn-primary btn-sm" type="button" @click="openCreate">
             <UiIcon name="spark" :size="15" />新增零件
           </button>
         </div>
@@ -346,11 +363,11 @@ onUnmounted(() => {
             <ul class="part-specs">
               <li v-for="s in p.specs" :key="s">{{ s }}</li>
             </ul>
-            <div class="part-actions">
+            <div v-if="canEdit" class="part-actions">
               <button class="action-btn" type="button" :aria-label="`编辑 ${p.name}`" @click="openEdit(p)">
                 <UiIcon name="sliders" :size="13" />编辑
               </button>
-              <button class="action-btn danger" type="button" :aria-label="`删除 ${p.name}`" @click="removePart(p)">
+              <button class="action-btn danger" type="button" :aria-label="`删除 ${p.name}`" @click="askRemovePart(p)">
                 <UiIcon name="close" :size="13" />删除
               </button>
             </div>
@@ -360,9 +377,10 @@ onUnmounted(() => {
         <div v-if="!filtered.length" class="empty glass rise">
           <span class="empty-icon"><UiIcon name="search" :size="28" /></span>
           <h3>{{ parts.length ? '没有找到匹配的零件' : '暂无零件展示数据' }}</h3>
-          <p>{{ parts.length ? '可以尝试更换关键词或选择其他分类。' : '点击上方“新增零件”添加需要展示的硬件内容。' }}</p>
+          <p>{{ parts.length ? '可以尝试更换关键词或选择其他分类。' : (canEdit ? '点击上方“新增零件”添加需要展示的硬件内容。' : '暂无展示内容。') }}</p>
           <button v-if="parts.length" class="btn btn-primary btn-sm" @click="resetFilters">重置筛选</button>
         </div>
+        </template>
 
         <p class="foot-note">
           <UiIcon name="shield" :size="15" />
@@ -432,8 +450,52 @@ onUnmounted(() => {
             <div class="modal-foot">
               <div class="modal-actions">
                 <button class="btn btn-ghost btn-sm" type="button" @click="editorOpen = false">取消</button>
-                <button class="btn btn-primary btn-sm" type="button" @click="savePart">
-                  {{ editingId ? '保存修改' : '添加零件' }}
+                <button class="btn btn-primary btn-sm" type="button" :disabled="saving" @click="savePart">
+                  {{ saving ? '保存中…' : (editingId ? '保存修改' : '添加零件') }}
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      </Transition>
+    </Teleport>
+
+    <Teleport to="body">
+      <Transition name="modal">
+        <div
+          v-if="deleteTarget"
+          class="modal-mask"
+          role="dialog"
+          aria-modal="true"
+          aria-label="删除零件确认"
+          @click.self="closeDeleteDialog"
+        >
+          <div class="modal glass confirm-modal">
+            <button
+              class="modal-close"
+              type="button"
+              aria-label="关闭删除确认"
+              :disabled="deleting"
+              @click="closeDeleteDialog"
+            >
+              <UiIcon name="close" :size="18" />
+            </button>
+            <div class="confirm-head">
+              <span class="confirm-icon"><UiIcon name="alert" :size="22" /></span>
+              <div>
+                <span class="chip chip-accent">删除确认</span>
+                <h2>确定删除这个零件？</h2>
+              </div>
+            </div>
+            <p class="confirm-desc">将删除零件“{{ deleteTarget.name }}”，删除后前台不再展示。</p>
+            <p v-if="deleteError" class="editor-error confirm-error" role="alert">{{ deleteError }}</p>
+            <div class="modal-foot">
+              <div class="modal-actions">
+                <button class="btn btn-ghost btn-sm" type="button" :disabled="deleting" @click="closeDeleteDialog">
+                  取消
+                </button>
+                <button class="btn confirm-delete-btn btn-sm" type="button" :disabled="deleting" @click="confirmRemovePart">
+                  {{ deleting ? '删除中…' : '确认删除' }}
                 </button>
               </div>
             </div>
@@ -930,6 +992,68 @@ onUnmounted(() => {
 .modal-actions {
   display: flex;
   gap: 0.6rem;
+}
+
+.confirm-modal {
+  width: min(440px, 100%);
+}
+
+.confirm-head {
+  display: flex;
+  align-items: center;
+  gap: 0.9rem;
+  padding-right: 2rem;
+}
+
+.confirm-head h2 {
+  margin: 0.4rem 0 0;
+  color: var(--heading);
+  font-size: 1.2rem;
+}
+
+.confirm-icon {
+  display: grid;
+  place-items: center;
+  flex: none;
+  width: 46px;
+  height: 46px;
+  border-radius: 14px;
+  color: var(--danger);
+  background: rgba(220, 38, 38, 0.08);
+  border: 1px solid rgba(220, 38, 38, 0.22);
+}
+
+.confirm-desc {
+  margin: 1.1rem 0 0;
+  color: var(--muted);
+  font-size: 0.9rem;
+  line-height: 1.75;
+}
+
+.confirm-error {
+  margin-top: 0.8rem;
+}
+
+.confirm-delete-btn {
+  background: var(--danger);
+  color: #fff;
+  box-shadow: 0 8px 22px rgba(220, 38, 38, 0.22);
+}
+
+.confirm-delete-btn:hover {
+  background: #b91c1c;
+  box-shadow: 0 12px 28px rgba(220, 38, 38, 0.3);
+}
+
+.confirm-delete-btn:disabled {
+  opacity: 0.65;
+  cursor: not-allowed;
+  transform: none;
+}
+
+.modal-close:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
 }
 
 .modal-enter-active,

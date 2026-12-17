@@ -27,6 +27,12 @@ DEBUG = True
 
 ALLOWED_HOSTS = []
 
+# 开发环境前端通过 Vite 代理（changeOrigin）访问 /api/，写请求的 Origin 为 5173 端口。
+CSRF_TRUSTED_ORIGINS = [
+    'http://127.0.0.1:5173',
+    'http://localhost:5173',
+]
+
 
 # Application definition
 
@@ -39,6 +45,8 @@ INSTALLED_APPS = [
     'django.contrib.messages',
     'django.contrib.staticfiles',
     'core',
+    'sitecontent',
+    'control',
 ]
 
 MIDDLEWARE = [

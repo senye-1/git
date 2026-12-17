@@ -1,33 +1,90 @@
 <script setup>
-import { onMounted, onUnmounted, reactive, ref } from 'vue'
+import { computed, onMounted, onUnmounted, reactive, ref } from 'vue'
 import { RouterLink } from 'vue-router'
 import UiIcon from '@/components/UiIcon.vue'
+import {
+  getHomeConfig,
+  getParts,
+  getSensorMatrix,
+  getSession,
+  importLegacyHomeConfig,
+  saveHomeConfig,
+} from '@/api/sitecontent'
+import {
+  GROWTH_STAGES,
+  computeGrowth,
+  defaultGrowthStartDateKey,
+  describeGrowthDay,
+  growthDateForDay,
+  isValidDateKey,
+  todayDateKey,
+} from '@/utils/growthStage'
 
 const HOME_CONFIG_KEY = 'seedling-home-config'
-const defaultConfig = { crop: '番茄苗', bedCount: 128 }
+const HOME_MIGRATION_KEY = 'seedling-home-config-server-v1'
+const defaultConfig = { crop: '番茄苗', bedCount: 128, growthStartDate: defaultGrowthStartDateKey() }
 
-function loadHomeConfig() {
-  try {
-    const raw = JSON.parse(localStorage.getItem(HOME_CONFIG_KEY) || 'null')
-    const crop = typeof raw?.crop === 'string' && raw.crop.trim() ? raw.crop.trim() : defaultConfig.crop
-    const count = Number(raw?.bedCount)
-    return {
-      crop,
-      bedCount: Number.isFinite(count) && count >= 1 && count <= 9999 ? Math.round(count) : defaultConfig.bedCount,
-    }
-  } catch {
-    return { ...defaultConfig }
+function normalizeConfig(raw) {
+  const crop = typeof raw?.crop === 'string' && raw.crop.trim() ? raw.crop.trim() : defaultConfig.crop
+  const count = Number(raw?.bedCount)
+  const growthStartDate = isValidDateKey(raw?.growthStartDate)
+    ? raw.growthStartDate
+    : defaultConfig.growthStartDate
+  return {
+    crop,
+    bedCount: Number.isFinite(count) && count >= 1 && count <= 9999 ? Math.round(count) : defaultConfig.bedCount,
+    growthStartDate,
   }
 }
 
-const config = reactive(loadHomeConfig())
-const configDraft = reactive({ crop: config.crop, bedCount: config.bedCount })
+function readLegacyConfig() {
+  try {
+    const rawText = localStorage.getItem(HOME_CONFIG_KEY)
+    if (rawText === null) return null
+    const raw = JSON.parse(rawText)
+    return raw && typeof raw === 'object' ? normalizeConfig(raw) : null
+  } catch {
+    return null
+  }
+}
+
+function hasMigrationMarker() {
+  try {
+    return localStorage.getItem(HOME_MIGRATION_KEY) === '1'
+  } catch {
+    return true
+  }
+}
+
+function setMigrationMarker() {
+  try {
+    localStorage.setItem(HOME_MIGRATION_KEY, '1')
+  } catch {
+    /* 本地存储不可用时忽略 */
+  }
+}
+
+const config = reactive({ ...defaultConfig })
+const configDraft = reactive({ ...defaultConfig })
 const configEditing = ref(false)
 const configError = ref('')
+const configLoaded = ref(false)
+const loadError = ref('')
+const canEdit = ref(false)
+const savingConfig = ref(false)
+
+const growthEditing = ref(false)
+const growthError = ref('')
+const growthDraftDay = ref(1)
+const savingGrowth = ref(false)
+const todayKey = ref(todayDateKey())
+const growthInfo = computed(() => computeGrowth(config.growthStartDate, todayKey.value))
+const growthDraftInfo = computed(() => describeGrowthDay(growthDraftDay.value))
+let dayTickId = null
 
 const stats = [
-  { label: '在监苗床', value: config.bedCount, unit: '床', icon: 'layers', trend: '+6 本周', tone: 'up', decimals: 0 },
-  { label: '在线传感器', value: 36, unit: '路', icon: 'cpu', trend: '100% 在线', tone: 'up', decimals: 0 },
+  { label: '在监苗床', value: defaultConfig.bedCount, unit: '床', icon: 'layers', trend: '+6 本周', tone: 'up', decimals: 0 },
+  { label: '在线传感器', value: 0, unit: '路', icon: 'cpu', trend: '100% 在线', tone: 'up', decimals: 0 },
   { label: '平均健康指数', value: 92.4, unit: '%', icon: 'shield', trend: '+2.1% 环比', tone: 'up', decimals: 1 },
   { label: '平均日增高', value: 1.8, unit: 'cm', icon: 'chart', trend: '稳中有升', tone: 'up', decimals: 1 },
 ]
@@ -53,20 +110,88 @@ function countUp(target, decimals, duration, setValue, isBed = false) {
   else rafId = id
 }
 
-onMounted(() => {
+function applyConfig(next) {
+  const normalized = normalizeConfig(next)
+  config.crop = normalized.crop
+  config.bedCount = normalized.bedCount
+  config.growthStartDate = normalized.growthStartDate
+  stats[0].value = normalized.bedCount
+}
+
+function refreshTodayKey() {
+  todayKey.value = todayDateKey()
+}
+
+function startCountUp() {
   stats.forEach((s, i) => {
     countUp(s.value, s.decimals, 520 + i * 50, (v) => {
       display.value[i] = v
     }, i === 0)
   })
+}
+
+onMounted(async () => {
+  refreshTodayKey()
+  dayTickId = setInterval(refreshTodayKey, 30 * 1000)
+  const [sessionResult, configResult, partsResult, matrixResult] = await Promise.allSettled([
+    getSession(),
+    getHomeConfig(),
+    getParts(),
+    getSensorMatrix(),
+  ])
+  let next = { ...defaultConfig }
+  let sensorCount = 0
+  if (configResult.status === 'fulfilled') {
+    next = normalizeConfig(configResult.value)
+  } else {
+    loadError.value = configResult.reason?.message || '首页配置加载失败，已使用默认数据'
+  }
+  if (partsResult.status === 'fulfilled') {
+    const parts = Array.isArray(partsResult.value?.items) ? partsResult.value.items : []
+    sensorCount = parts.filter((part) => part?.cat === 'sensor').length
+  } else if (!loadError.value) {
+    loadError.value = partsResult.reason?.message || '传感器数量加载失败，请稍后重试'
+  }
+  canEdit.value = sessionResult.status === 'fulfilled' && Boolean(sessionResult.value?.can_edit?.home)
+
+  if (canEdit.value && !hasMigrationMarker()) {
+    const legacy = readLegacyConfig()
+    if (legacy) {
+      try {
+        const result = await importLegacyHomeConfig({ crop: legacy.crop, bedCount: legacy.bedCount })
+        next = normalizeConfig(result)
+        setMigrationMarker()
+      } catch {
+        /* 旧浏览器数据导入失败时以后台数据为准，下次加载重试 */
+      }
+    } else {
+      setMigrationMarker()
+    }
+  }
+
+  if (matrixResult.status === 'fulfilled') {
+    modalities.value = Array.isArray(matrixResult.value?.items) ? matrixResult.value.items : []
+  } else {
+    matrixError.value = matrixResult.reason?.message || '多模态感知矩阵加载失败，请稍后重试'
+  }
+  matrixLoaded.value = true
+
+  stats[1].value = sensorCount
+  applyConfig(next)
+  configLoaded.value = true
+  startCountUp()
 })
 
 onUnmounted(() => {
   if (rafId) cancelAnimationFrame(rafId)
   if (bedRafId) cancelAnimationFrame(bedRafId)
+  if (dayTickId) clearInterval(dayTickId)
 })
 
 function openConfigEditor() {
+  if (!canEdit.value) return
+  growthEditing.value = false
+  growthError.value = ''
   configDraft.crop = config.crop
   configDraft.bedCount = config.bedCount
   configError.value = ''
@@ -78,11 +203,16 @@ function cancelConfigEditor() {
   configError.value = ''
 }
 
-function saveConfig() {
+async function saveConfig() {
+  if (savingConfig.value) return
   const crop = String(configDraft.crop || '').trim()
   const rawCount = Number(configDraft.bedCount)
   if (!crop) {
     configError.value = '请填写当前培育的苗种名称'
+    return
+  }
+  if (crop.length > 20) {
+    configError.value = '当前苗种不能超过 20 个字'
     return
   }
   if (!Number.isFinite(rawCount) || rawCount < 1 || rawCount > 9999) {
@@ -90,45 +220,80 @@ function saveConfig() {
     return
   }
   const nextCount = Math.round(rawCount)
-  config.crop = crop
-  config.bedCount = nextCount
-  stats[0].value = nextCount
+  savingConfig.value = true
   try {
-    localStorage.setItem(HOME_CONFIG_KEY, JSON.stringify({ crop, bedCount: nextCount }))
-  } catch {
-    /* 本地存储不可用时仅保留本次会话修改 */
+    const saved = await saveHomeConfig({
+      crop,
+      bedCount: nextCount,
+      growthStartDate: config.growthStartDate,
+    })
+    const next = normalizeConfig(saved)
+    applyConfig(next)
+    configDraft.crop = next.crop
+    configDraft.bedCount = next.bedCount
+    if (bedRafId) cancelAnimationFrame(bedRafId)
+    display.value[0] = '0'
+    countUp(next.bedCount, 0, 360, (v) => {
+      display.value[0] = v
+    }, true)
+    configEditing.value = false
+    configError.value = ''
+  } catch (err) {
+    configError.value = err?.message || '保存失败，请稍后重试'
+  } finally {
+    savingConfig.value = false
   }
-  if (bedRafId) cancelAnimationFrame(bedRafId)
-  display.value[0] = '0'
-  countUp(nextCount, 0, 360, (v) => {
-    display.value[0] = v
-  }, true)
-  configEditing.value = false
-  configError.value = ''
 }
 
-const modalities = [
-  { name: '可见光图像', value: '1080P · 清晰', level: 98, icon: 'camera', state: '正常', tone: 'chip-accent' },
-  { name: '多光谱 NDVI', value: '0.72', level: 82, icon: 'spark', state: '正常', tone: 'chip-accent' },
-  { name: '空气温度', value: '23.6 °C', level: 74, icon: 'temp', state: '适宜', tone: 'chip-accent' },
-  { name: '空气湿度', value: '68 %RH', level: 68, icon: 'drop', state: '适宜', tone: 'chip-accent' },
-  { name: '光照强度', value: '18.5 klx', level: 88, icon: 'sun', state: '充足', tone: 'chip-accent' },
-  { name: '土壤 EC', value: '1.4 mS/cm', level: 62, icon: 'flask', state: '正常', tone: 'chip-accent' },
-]
+function openGrowthEditor() {
+  if (!canEdit.value) return
+  refreshTodayKey()
+  growthDraftDay.value = growthInfo.value.day
+  growthError.value = ''
+  configEditing.value = false
+  growthEditing.value = true
+}
 
-const stages = [
-  { name: '播种', day: '第 1 天', done: true },
-  { name: '发芽', day: '第 4 天', done: true },
-  { name: '子叶期', day: '第 8 天', done: true },
-  { name: '真叶期', day: '第 14 天', done: false, current: true },
-  { name: '炼苗期', day: '第 22 天', done: false },
-]
+function cancelGrowthEditor() {
+  growthEditing.value = false
+  growthError.value = ''
+}
 
-const alerts = [
-  { text: '3 号苗床温度短时偏高（26.8°C），建议开启循环风机', meta: '10:42 · 3 号苗床', level: '提示', tone: 'chip-warn' },
-  { text: '7 号苗床光照不足，补光系统已自动开启', meta: '10:15 · 7 号苗床', level: '已处理', tone: 'chip-accent' },
-  { text: 'B-07 批次 3 天后进入炼苗期，请提前调整水肥', meta: '09:30 · B-07 批次', level: '计划', tone: 'chip' },
-]
+function chooseGrowthStage(event) {
+  const stage = GROWTH_STAGES[Number(event.target.value)]
+  if (stage) growthDraftDay.value = stage.startDay
+}
+
+async function saveGrowthStage() {
+  if (savingGrowth.value) return
+  const day = Number(growthDraftDay.value)
+  if (!Number.isInteger(day) || day < 1 || day > 9999) {
+    growthError.value = '当前生长天数请输入 1–9999 之间的整数'
+    return
+  }
+  refreshTodayKey()
+  const growthStartDate = growthDateForDay(day, todayKey.value)
+  savingGrowth.value = true
+  try {
+    const saved = await saveHomeConfig({
+      crop: config.crop,
+      bedCount: config.bedCount,
+      growthStartDate,
+    })
+    applyConfig(saved)
+    growthEditing.value = false
+    growthError.value = ''
+  } catch (err) {
+    growthError.value = err?.message || '生长阶段保存失败，请稍后重试'
+  } finally {
+    savingGrowth.value = false
+  }
+}
+
+const modalities = ref([])
+const matrixLoaded = ref(false)
+const matrixError = ref('')
+
 </script>
 
 <template>
@@ -143,8 +308,7 @@ const alerts = [
             <span class="gradient-text">被看见 · 被理解 · 被预测</span>
           </h1>
           <p class="hero-lead rise" style="--delay: 80ms">
-            融合可见光图像、多光谱与温湿度、光照、土壤等多源传感数据，实时感知育苗全周期生长状态，
-            提前预警环境风险，让每一次育苗决策都有据可依。
+            融合可见光图像、多光谱与温湿度、光照、土壤等多源传感数据，实时感知育苗全周期生长状态，让每一次育苗决策都有据可依。
           </p>
           <div class="hero-actions rise" style="--delay: 120ms">
             <RouterLink to="/products" class="btn btn-primary">
@@ -175,15 +339,17 @@ const alerts = [
             <div class="scan-foot">
               <div>
                 <small>当前批次</small>
-                <strong>{{ config.crop }} · B-07</strong>
+                <strong v-if="configLoaded">{{ config.crop }} · B-07</strong>
+                <strong v-else>加载中…</strong>
               </div>
               <div class="scan-actions">
                 <span class="chip chip-accent"><span class="dot"></span> 监测中</span>
-                <button type="button" class="config-btn" @click="openConfigEditor">
+                <button v-if="canEdit" type="button" class="config-btn" @click="openConfigEditor">
                   <UiIcon name="sliders" :size="14" /> 更改
                 </button>
               </div>
             </div>
+            <p v-if="loadError" class="config-error" role="alert">{{ loadError }}</p>
             <Transition name="edit">
               <div v-if="configEditing" class="config-editor">
                 <div class="config-fields">
@@ -204,8 +370,10 @@ const alerts = [
                 </div>
                 <p v-if="configError" class="config-error">{{ configError }}</p>
                 <div class="config-actions">
-                  <button type="button" class="btn btn-ghost btn-sm" @click="cancelConfigEditor">取消</button>
-                  <button type="button" class="btn btn-primary btn-sm" @click="saveConfig">保存更改</button>
+                  <button type="button" class="btn btn-ghost btn-sm" :disabled="savingConfig" @click="cancelConfigEditor">取消</button>
+                  <button type="button" class="btn btn-primary btn-sm" :disabled="savingConfig" @click="saveConfig">
+                    {{ savingConfig ? '保存中…' : '保存更改' }}
+                  </button>
                 </div>
               </div>
             </Transition>
@@ -306,8 +474,11 @@ const alerts = [
 
           <aside class="modality glass rise" style="--delay: 60ms">
             <h3>多模态感知矩阵</h3>
-            <ul>
-              <li v-for="m in modalities" :key="m.name">
+            <p v-if="matrixError" class="matrix-state matrix-error" role="alert">{{ matrixError }}</p>
+            <p v-else-if="!matrixLoaded" class="matrix-state">加载中…</p>
+            <p v-else-if="!modalities.length" class="matrix-state">暂未配置感知项</p>
+            <ul v-else>
+              <li v-for="m in modalities" :key="m.id">
                 <span class="mod-icon"><UiIcon :name="m.icon" :size="18" /></span>
                 <div class="mod-body">
                   <div class="mod-top">
@@ -332,13 +503,45 @@ const alerts = [
         <div class="growth-head">
           <div>
             <h3>当前生长阶段</h3>
-            <p>{{ config.crop }} · 批次 B-07 · 第 18 天</p>
+            <p>{{ config.crop }} · 批次 B-07 · 第 {{ growthInfo.day }} 天</p>
           </div>
-          <span class="chip chip-accent">真叶期 · 进度 62%</span>
+          <div class="growth-head-actions">
+            <span class="chip chip-accent">{{ growthInfo.stageName }} · 进度 {{ growthInfo.progress }}%</span>
+            <button v-if="canEdit" type="button" class="config-btn growth-edit-btn" @click="openGrowthEditor">
+              <UiIcon name="sliders" :size="14" /> 调整
+            </button>
+          </div>
         </div>
+        <Transition name="edit">
+          <div v-if="growthEditing" class="config-editor growth-editor">
+            <div class="config-fields growth-fields">
+              <label class="config-field">
+                <span>当前生长阶段</span>
+                <select :value="growthDraftInfo.stageIndex" @change="chooseGrowthStage">
+                  <option v-for="(stage, i) in GROWTH_STAGES" :key="stage.name" :value="i">{{ stage.name }}</option>
+                </select>
+              </label>
+              <label class="config-field">
+                <span>当前生长天数（第几天）</span>
+                <input v-model.number="growthDraftDay" type="number" min="1" max="9999" step="1" />
+              </label>
+            </div>
+            <p class="growth-preview">
+              调整后：第 {{ growthDraftInfo.day }} 天 · {{ growthDraftInfo.stageName }} · 进度 {{ growthDraftInfo.progress }}%
+              <span>保存后按播种日期自动计算，并每天推进 1 天。</span>
+            </p>
+            <p v-if="growthError" class="config-error">{{ growthError }}</p>
+            <div class="config-actions">
+              <button type="button" class="btn btn-ghost btn-sm" :disabled="savingGrowth" @click="cancelGrowthEditor">取消</button>
+              <button type="button" class="btn btn-primary btn-sm" :disabled="savingGrowth" @click="saveGrowthStage">
+                {{ savingGrowth ? '保存中…' : '保存调整' }}
+              </button>
+            </div>
+          </div>
+        </Transition>
         <div class="stages">
           <div
-            v-for="(s, i) in stages"
+            v-for="s in growthInfo.stages"
             :key="s.name"
             class="stage"
             :class="{ done: s.done, current: s.current }"
@@ -353,28 +556,14 @@ const alerts = [
             </div>
           </div>
         </div>
-        <div class="progress-track"><span style="width: 62%"></span></div>
+        <div class="progress-track"><span :style="{ width: `${growthInfo.progress}%` }"></span></div>
       </div>
     </section>
 
-    <!-- 预警与 CTA -->
+    <!-- CTA -->
     <section class="section">
       <div class="container home-bottom">
-        <div class="alerts glass rise">
-          <h3>智能预警</h3>
-          <ul>
-            <li v-for="a in alerts" :key="a.text">
-              <span class="alert-mark" :class="a.tone"></span>
-              <div class="alert-text">
-                <p>{{ a.text }}</p>
-                <small>{{ a.meta }}</small>
-              </div>
-              <span class="chip" :class="a.tone">{{ a.level }}</span>
-            </li>
-          </ul>
-        </div>
-
-        <div class="cta glass rise" style="--delay: 60ms">
+        <div class="cta glass rise">
           <p class="eyebrow">Ready to Grow</p>
           <h2>用 AI 读懂每一株幼苗</h2>
           <p>从感知、分析到决策，一站式打造可复制的智慧育苗体系。</p>
@@ -650,7 +839,8 @@ const alerts = [
   font-size: 0.74rem;
 }
 
-.config-field input {
+.config-field input,
+.config-field select {
   width: 100%;
   min-width: 0;
   box-sizing: border-box;
@@ -663,7 +853,8 @@ const alerts = [
   outline: none;
 }
 
-.config-field input:focus {
+.config-field input:focus,
+.config-field select:focus {
   border-color: var(--accent);
   box-shadow: 0 0 0 3px rgba(37, 99, 235, 0.12);
 }
@@ -888,6 +1079,16 @@ const alerts = [
   font-size: 1.05rem;
 }
 
+.matrix-state {
+  margin: 0.9rem 0 0;
+  color: var(--muted);
+  font-size: 0.82rem;
+}
+
+.matrix-error {
+  color: var(--danger);
+}
+
 .modality ul {
   list-style: none;
   margin: 0;
@@ -987,6 +1188,30 @@ const alerts = [
   margin: 0.25rem 0 0;
   color: var(--muted);
   font-size: 0.8rem;
+}
+
+.growth-head-actions {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 0.5rem;
+  flex-wrap: wrap;
+}
+
+.growth-editor {
+  margin-top: 0.9rem;
+}
+
+.growth-preview {
+  margin: 0.65rem 0 0;
+  color: var(--muted);
+  font-size: 0.76rem;
+  line-height: 1.65;
+}
+
+.growth-preview span {
+  display: block;
+  opacity: 0.85;
 }
 
 .stages {
@@ -1099,77 +1324,18 @@ const alerts = [
 /* ---------- 底部 ---------- */
 .home-bottom {
   display: grid;
-  grid-template-columns: minmax(0, 1.35fr) minmax(0, 1fr);
+  grid-template-columns: minmax(0, 1fr);
   gap: 1.2rem;
   align-items: stretch;
-}
-
-.alerts {
-  padding: 1.4rem 1.4rem 1rem;
-}
-
-.alerts h3 {
-  margin: 0 0 0.8rem;
-  color: var(--heading);
-  font-size: 1.05rem;
-}
-
-.alerts ul {
-  list-style: none;
-  margin: 0;
-  padding: 0;
-}
-
-.alerts li {
-  display: flex;
-  align-items: center;
-  gap: 0.9rem;
-  padding: 0.85rem 0.2rem;
-  border-top: 1px solid rgba(37, 99, 235, 0.08);
-}
-
-.alert-mark {
-  width: 3px;
-  align-self: stretch;
-  min-height: 30px;
-  border-radius: 999px;
-  background: var(--muted);
-  opacity: 0.6;
-}
-
-.alert-mark.chip-warn {
-  background: var(--amber);
-  opacity: 1;
-}
-
-.alert-mark.chip-accent {
-  background: var(--accent);
-  opacity: 1;
-}
-
-.alert-text {
-  flex: 1;
-  min-width: 0;
-}
-
-.alert-text p {
-  margin: 0;
-  color: var(--text);
-  font-size: 0.88rem;
-  line-height: 1.55;
-}
-
-.alert-text small {
-  color: var(--muted);
-  font-size: 0.72rem;
 }
 
 .cta {
   display: flex;
   flex-direction: column;
-  align-items: flex-start;
+  align-items: center;
   justify-content: center;
-  padding: 1.8rem;
+  padding: 2.4rem 1.8rem;
+  text-align: center;
   background:
     radial-gradient(320px 200px at 85% 10%, rgba(37, 99, 235, 0.18), transparent 70%),
     linear-gradient(160deg, rgba(255, 255, 255, 0.94), rgba(241, 247, 255, 0.9));
@@ -1191,8 +1357,7 @@ const alerts = [
 /* ---------- 响应式 ---------- */
 @media (max-width: 980px) {
   .hero-grid,
-  .dash-grid,
-  .home-bottom {
+  .dash-grid {
     grid-template-columns: 1fr;
   }
 

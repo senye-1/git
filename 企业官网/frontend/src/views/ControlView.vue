@@ -1,6 +1,7 @@
 <script setup>
 import { computed, onMounted, onUnmounted, reactive, ref } from 'vue'
 import UiIcon from '@/components/UiIcon.vue'
+import { getControlDevices, getControlLogs, setControlDevice } from '@/api/sitecontent'
 
 const CIRC = 2 * Math.PI * 42
 
@@ -29,8 +30,6 @@ const gauges = computed(() =>
   }),
 )
 
-const autoMode = ref(true)
-
 const devices = reactive([
   { id: 'light', name: '补光灯组', desc: '全光谱补光 · 4 区', icon: 'sun', on: true },
   { id: 'fan', name: '循环风机', desc: '棚内空气循环', icon: 'wind', on: true },
@@ -41,39 +40,59 @@ const devices = reactive([
 
 const onlineCount = computed(() => devices.filter((d) => d.on).length)
 
-const strategy = reactive({
-  tempMax: 25,
-  humidityMin: 60,
-  lightTarget: 18,
-})
+const logs = ref([])
+const logsLoading = ref(true)
+const logsError = ref('')
+const devicesLoading = ref(true)
+const devicesLoaded = ref(false)
+const devicesError = ref('')
+const deviceSaving = ref(false)
 
-const logs = ref([
-  { time: '10:42', text: '3 号苗床温度偏高，系统已自动开启循环风机', type: 'auto' },
-  { time: '10:15', text: '7 号苗床光照不足，补光系统自动开启', type: 'auto' },
-  { time: '09:30', text: '批次 B-07 将于 3 天后进入炼苗期，请提前检查水肥', type: 'info' },
-])
-
-function timeNow() {
-  return new Date().toLocaleTimeString('zh-CN', { hour12: false, hour: '2-digit', minute: '2-digit' })
-}
-
-function addLog(text, type = 'manual') {
-  logs.value.unshift({ time: timeNow(), text, type })
-  if (logs.value.length > 8) logs.value.length = 8
-}
-
-function toggleAuto() {
-  autoMode.value = !autoMode.value
-  addLog(`控制模式已切换为${autoMode.value ? '自动' : '手动'}`, autoMode.value ? 'auto' : 'manual')
-}
-
-function toggleDevice(d) {
-  if (autoMode.value) {
-    autoMode.value = false
-    addLog('检测到手动操作，已切换为手动模式', 'warn')
+async function loadDevices() {
+  devicesLoading.value = true
+  devicesError.value = ''
+  try {
+    const data = await getControlDevices()
+    const byId = new Map((Array.isArray(data.items) ? data.items : []).map((item) => [item.id, item]))
+    devices.forEach((d) => {
+      if (byId.has(d.id)) d.on = Boolean(byId.get(d.id).on)
+    })
+    devicesLoaded.value = true
+  } catch (err) {
+    devicesError.value = err?.message || '设备状态加载失败，请稍后重试'
+  } finally {
+    devicesLoading.value = false
   }
-  d.on = !d.on
-  addLog(`${d.name}已${d.on ? '开启' : '关闭'}`, 'manual')
+}
+
+async function loadLogs() {
+  logsLoading.value = true
+  logsError.value = ''
+  try {
+    const data = await getControlLogs(8)
+    logs.value = Array.isArray(data.items) ? data.items : []
+  } catch (err) {
+    logsError.value = err?.message || '控制日志加载失败，请稍后重试'
+  } finally {
+    logsLoading.value = false
+  }
+}
+
+async function toggleDevice(d) {
+  if (deviceSaving.value || !devicesLoaded.value) return
+  deviceSaving.value = true
+  devicesError.value = ''
+  try {
+    const data = await setControlDevice(d.id, !d.on)
+    if (data.item) d.on = Boolean(data.item.on)
+    if (data.log) logs.value = [data.log, ...logs.value].slice(0, 8)
+    if (data.changed) showToast(`${d.name}已${d.on ? '开启' : '关闭'}`)
+  } catch (err) {
+    devicesError.value = err?.message || '设备状态保存失败，请稍后重试'
+    showToast(`设备状态保存失败：${devicesError.value}`)
+  } finally {
+    deviceSaving.value = false
+  }
 }
 
 const toast = ref('')
@@ -88,17 +107,14 @@ function showToast(msg) {
   }, 2300)
 }
 
-function saveStrategy() {
-  showToast(`策略已保存：温度 ≤ ${strategy.tempMax}°C · 湿度 ≥ ${strategy.humidityMin}% · 光照 ≥ ${strategy.lightTarget} klx`)
-  addLog('环境控制策略已保存并下发（演示模拟）', 'auto')
-}
-
 function jitter(value, delta, min, max, decimals) {
   const next = Math.min(max, Math.max(min, value + (Math.random() - 0.5) * delta * 2))
   return Number(next.toFixed(decimals))
 }
 
 onMounted(() => {
+  loadDevices()
+  loadLogs()
   envTimer = setInterval(() => {
     env.temp = jitter(env.temp, 0.25, 22.6, 25.4, 1)
     env.humidity = jitter(env.humidity, 1.2, 60, 76, 0)
@@ -122,16 +138,16 @@ onUnmounted(() => {
           育苗环境<span class="gradient-text">智能控制台</span>
         </h1>
         <p class="lead rise" style="--delay: 80ms">
-          实时掌握棚内温湿度、光照与 CO₂ 变化，一键切换控制模式并联动执行设备，
-          用数据驱动的策略替代经验判断。
+          实时掌握棚内温湿度、光照与 CO₂ 变化，按需手动开启或关闭执行设备，
+          所有操作都会记录到控制日志。
         </p>
         <div class="hero-status rise" style="--delay: 120ms">
-          <span class="chip" :class="autoMode ? 'chip-accent' : 'chip-warn'">
-            <span class="dot" :class="{ 'dot-warn': !autoMode }"></span>
-            {{ autoMode ? '自动控制中' : '手动控制中' }}
+          <span class="chip chip-accent">
+            <span class="dot"></span>
+            手动控制中
           </span>
           <span class="chip"><UiIcon name="clock" :size="14" />批次 B-07 · 第 18 天</span>
-          <span class="chip"><UiIcon name="cpu" :size="14" />执行设备 {{ onlineCount }} / {{ devices.length }} 运行</span>
+          <span class="chip"><UiIcon name="cpu" :size="14" />执行设备 {{ devicesLoaded ? onlineCount : '—' }} / {{ devices.length }} 运行</span>
         </div>
       </div>
     </section>
@@ -179,48 +195,28 @@ onUnmounted(() => {
             </div>
           </div>
 
-          <!-- 策略 -->
-          <aside class="panel glass rise strategy" style="--delay: 50ms">
+          <!-- 手动控制模式 -->
+          <aside class="panel glass rise" style="--delay: 50ms">
             <div class="panel-head">
               <div>
-                <h2>控制模式与策略</h2>
-                <p>策略保存后自动生效（演示）</p>
+                <h2>手动控制模式</h2>
+                <p>当前仅支持手动开启或关闭设备</p>
               </div>
-              <button
-                class="switch"
-                :class="{ on: autoMode }"
-                role="switch"
-                :aria-checked="autoMode"
-                aria-label="自动控制模式开关"
-                @click="toggleAuto"
-              >
-                <span class="switch-knob"></span>
-              </button>
+              <span class="chip chip-accent"><span class="dot"></span>手动模式</span>
             </div>
 
-            <div class="mode-row">
-              <span class="chip" :class="autoMode ? 'chip-accent' : 'chip-warn'">{{ autoMode ? '自动模式' : '手动模式' }}</span>
-              <small>开启自动后由系统按策略联动设备</small>
+            <div class="manual-notice">
+              <span class="manual-icon"><UiIcon name="shield" :size="20" /></span>
+              <div>
+                <strong>自动策略已关闭</strong>
+                <p>系统不会依据温度、湿度或光照阈值自动联动设备，请在下方“执行设备”中手动操作。</p>
+              </div>
             </div>
 
-            <div class="sliders">
-              <label class="slider-row">
-                <span class="slider-label">温度上限 <output>{{ strategy.tempMax }} °C</output></span>
-                <input v-model.number="strategy.tempMax" type="range" min="20" max="30" step="0.5" />
-              </label>
-              <label class="slider-row">
-                <span class="slider-label">湿度下限 <output>{{ strategy.humidityMin }} %</output></span>
-                <input v-model.number="strategy.humidityMin" type="range" min="40" max="80" step="1" />
-              </label>
-              <label class="slider-row">
-                <span class="slider-label">光照目标 <output>{{ strategy.lightTarget }} klx</output></span>
-                <input v-model.number="strategy.lightTarget" type="range" min="10" max="25" step="1" />
-              </label>
-            </div>
-
-            <button class="btn btn-primary save-btn" @click="saveStrategy">
-              下发控制策略 <UiIcon name="arrow-right" :size="16" />
-            </button>
+            <ul class="manual-tips">
+              <li><span class="tip-dot"></span>每次手动开关都会写入控制日志。</li>
+              <li><span class="tip-dot"></span>设备开关状态会保存到后台；当前环境数据仍为演示模拟。</li>
+            </ul>
           </aside>
         </div>
 
@@ -230,11 +226,13 @@ onUnmounted(() => {
             <div class="panel-head">
               <div>
                 <h2>执行设备</h2>
-                <p>点击开关可手动控制，自动模式下将接管设备</p>
+                <p>点击开关可手动开启或关闭设备</p>
               </div>
-              <span class="chip"><span class="dot" :class="{ 'dot-warn': !autoMode }"></span>{{ autoMode ? '智能托管' : '人工控制' }}</span>
+              <span class="chip"><span class="dot"></span>人工控制</span>
             </div>
-            <ul class="device-list">
+            <p v-if="devicesError" class="log-error" role="alert">{{ devicesError }}</p>
+            <p v-if="devicesLoading" class="log-empty">正在加载设备状态…</p>
+            <ul v-else-if="devicesLoaded" class="device-list">
               <li v-for="d in devices" :key="d.id" class="device-item">
                 <span class="device-icon" :class="{ active: d.on }">
                   <UiIcon :name="d.icon" :size="20" />
@@ -246,6 +244,7 @@ onUnmounted(() => {
                 <button
                   class="switch"
                   :class="{ on: d.on }"
+                  :disabled="deviceSaving || devicesLoading || !devicesLoaded"
                   role="switch"
                   :aria-checked="d.on"
                   :aria-label="`${d.name}开关`"
@@ -266,8 +265,11 @@ onUnmounted(() => {
               </div>
               <span class="chip"><UiIcon name="clock" :size="14" />实时</span>
             </div>
-            <ul class="log-list">
-              <li v-for="(l, i) in logs" :key="`${l.time}-${i}-${l.text}`">
+            <p v-if="logsError" class="log-error" role="alert">{{ logsError }}</p>
+            <p v-if="logsLoading" class="log-empty">加载中…</p>
+            <p v-else-if="!logs.length" class="log-empty">暂无控制日志</p>
+            <ul v-else class="log-list">
+              <li v-for="(l, i) in logs" :key="l.id ?? `${l.time}-${i}-${l.text}`">
                 <span class="log-time">{{ l.time }}</span>
                 <span class="log-dot" :class="l.type"></span>
                 <p>{{ l.text }}</p>
@@ -434,85 +436,69 @@ onUnmounted(() => {
   color: var(--accent);
 }
 
-/* 策略 */
-.mode-row {
+/* 手动控制模式 */
+.manual-notice {
   display: flex;
-  align-items: center;
-  gap: 0.7rem;
-  flex-wrap: wrap;
-  margin: 1.1rem 0;
+  align-items: flex-start;
+  gap: 0.8rem;
+  margin-top: 1.1rem;
+  padding: 1rem;
+  border: 1px solid rgba(37, 99, 235, 0.12);
+  border-radius: 14px;
+  background: rgba(37, 99, 235, 0.05);
 }
 
-.mode-row small {
+.manual-icon {
+  display: grid;
+  place-items: center;
+  flex: none;
+  width: 38px;
+  height: 38px;
+  border: 1px solid rgba(37, 99, 235, 0.2);
+  border-radius: 11px;
+  color: var(--accent);
+  background: rgba(37, 99, 235, 0.1);
+}
+
+.manual-notice strong {
+  display: block;
+  margin-bottom: 0.25rem;
+  color: var(--heading);
+  font-size: 0.88rem;
+}
+
+.manual-notice p {
+  margin: 0;
   color: var(--muted);
-  font-size: 0.76rem;
+  font-size: 0.78rem;
+  line-height: 1.6;
 }
 
-.sliders {
+.manual-tips {
   display: flex;
   flex-direction: column;
-  gap: 1rem;
-  margin-bottom: 1.3rem;
+  gap: 0.6rem;
+  margin: 1rem 0 0;
+  padding: 0;
+  list-style: none;
 }
 
-.slider-row {
-  display: block;
-}
-
-.slider-label {
+.manual-tips li {
   display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 0.5rem;
+  align-items: flex-start;
+  gap: 0.6rem;
   color: var(--text);
-  font-size: 0.84rem;
-  margin-bottom: 0.45rem;
+  font-size: 0.8rem;
+  line-height: 1.5;
 }
 
-.slider-label output {
-  color: var(--accent);
-  font-weight: 600;
-  font-variant-numeric: tabular-nums;
-}
-
-input[type='range'] {
-  width: 100%;
+.tip-dot {
+  flex: none;
+  width: 5px;
   height: 5px;
-  margin: 0;
-  border-radius: 999px;
-  appearance: none;
-  -webkit-appearance: none;
-  background: rgba(37, 99, 235, 0.09);
-  accent-color: var(--accent);
-  cursor: pointer;
-}
-
-input[type='range']::-webkit-slider-thumb {
-  -webkit-appearance: none;
-  width: 16px;
-  height: 16px;
+  margin-top: 0.45rem;
   border-radius: 50%;
   background: var(--accent);
-  border: 3px solid #ffffff;
-  box-shadow: 0 0 0 1px rgba(37, 99, 235, 0.5), 0 0 12px rgba(37, 99, 235, 0.6);
-  transition: transform 0.12s ease;
-}
-
-input[type='range']::-webkit-slider-thumb:hover {
-  transform: scale(1.15);
-}
-
-input[type='range']::-moz-range-thumb {
-  width: 14px;
-  height: 14px;
-  border-radius: 50%;
-  background: var(--accent);
-  border: 3px solid #ffffff;
-  box-shadow: 0 0 0 1px rgba(37, 99, 235, 0.5);
-}
-
-.save-btn {
-  width: 100%;
 }
 
 /* 开关 */
@@ -662,6 +648,22 @@ input[type='range']::-moz-range-thumb {
   color: var(--text);
   font-size: 0.83rem;
   line-height: 1.55;
+}
+
+.log-empty,
+.log-error {
+  margin: 1rem 0 0;
+  font-size: 0.8rem;
+  color: var(--muted);
+}
+
+.log-error {
+  color: var(--danger);
+}
+
+.switch:disabled {
+  opacity: 0.6;
+  cursor: wait;
 }
 
 /* Toast */

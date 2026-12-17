@@ -1,7 +1,15 @@
 <script setup>
-import { computed, onUnmounted, reactive, ref, watch } from 'vue'
+import { computed, onMounted, onUnmounted, reactive, ref, watch } from 'vue'
 import { RouterLink } from 'vue-router'
 import UiIcon from '@/components/UiIcon.vue'
+import {
+  createProduct,
+  deleteProduct,
+  getProducts,
+  getSession,
+  importLegacyProducts,
+  updateProduct,
+} from '@/api/sitecontent'
 
 const categories = [
   { key: 'all', label: '全部' },
@@ -21,69 +29,8 @@ const iconOptions = [
   { name: 'box', label: '通用模块' },
 ]
 
-const defaultProducts = [
-  {
-    id: 'monitor-station',
-    name: '多模态苗情监测站',
-    category: '硬件终端',
-    catKey: 'hardware',
-    icon: 'camera',
-    tag: '核心终端',
-    summary: '集可见光、多光谱与环境传感于一体的苗床级监测终端，自动采集并上传幼苗生长表型数据。',
-    features: [
-      { label: '成像方案', value: '2000 万像素可见光 + 4 波段多光谱' },
-      { label: '表型解析', value: '株高 / 叶面积 / 叶绿素 / 株型' },
-      { label: '通信方式', value: '4G / LoRa / 以太网' },
-    ],
-    points: [
-      '苗床级定点监测，免布线快速安装',
-      'AI 端侧识别，弱网环境自动本地缓存',
-      '支持 7×24 小时自动巡检与异常抓拍',
-    ],
-  },
-  {
-    id: 'seedling-ai-cloud',
-    name: 'SeedlingAI 分析平台',
-    category: '软件平台',
-    catKey: 'software',
-    icon: 'chart',
-    tag: '核心平台',
-    summary: '多模态数据融合分析平台，提供生长曲线、健康评估、趋势预测与多批次对比分析。',
-    features: [
-      { label: '融合分析', value: '图像 + 光谱 + 环境时序数据' },
-      { label: '生长预测', value: '未来 7 天株高与健康指数' },
-      { label: '批次管理', value: '多批次、多品种全周期追踪' },
-    ],
-    points: [
-      '自动生成每日苗情简报',
-      '异常事件与图像证据一键回溯',
-      '开放 API，便于对接现有 MES / 溯源系统',
-    ],
-  },
-  {
-    id: 'turnkey-solution',
-    name: '智慧育苗整体方案',
-    category: '整体方案',
-    catKey: 'solution',
-    icon: 'shield',
-    tag: '交钥匙',
-    summary: '从苗床监测、环境控制到云端分析的一站式数字化育苗建设方案，按产能与品种定制落地。',
-    features: [
-      { label: '部署周期', value: '2–4 周快速上线' },
-      { label: '方案设计', value: '按品种与产能定制' },
-      { label: '服务保障', value: '远程运维 + 驻场培训' },
-    ],
-    points: [
-      '统一平台管理多基地、多棚区',
-      '按需选配传感器与执行设备',
-      '提供数据迁移与系统集成服务',
-    ],
-  },
-]
-
 const PRODUCT_STORAGE_KEY = 'seedling-products-v1'
-
-const clone = (value) => JSON.parse(JSON.stringify(value))
+const PRODUCT_MIGRATION_KEY = 'seedling-products-server-v1'
 
 function normalizeProduct(p) {
   if (!p || typeof p !== 'object') return null
@@ -106,17 +53,75 @@ function normalizeProduct(p) {
   }
 }
 
-function loadProducts() {
+const products = ref([])
+const loading = ref(true)
+const loadError = ref('')
+const canEdit = ref(false)
+const saving = ref(false)
+const deleteTarget = ref(null)
+const deleting = ref(false)
+const deleteError = ref('')
+
+function readLegacyProducts() {
   try {
-    const raw = JSON.parse(localStorage.getItem(PRODUCT_STORAGE_KEY) || 'null')
-    if (Array.isArray(raw)) return raw.map(normalizeProduct).filter(Boolean)
+    const rawText = localStorage.getItem(PRODUCT_STORAGE_KEY)
+    if (rawText === null) return null
+    const raw = JSON.parse(rawText)
+    return Array.isArray(raw) ? raw.map(normalizeProduct).filter(Boolean) : null
   } catch {
-    /* 数据损坏时回退到默认产品 */
+    return null
   }
-  return clone(defaultProducts)
 }
 
-const products = ref(loadProducts())
+function hasMigrationMarker() {
+  try {
+    return localStorage.getItem(PRODUCT_MIGRATION_KEY) === '1'
+  } catch {
+    return true
+  }
+}
+
+function setMigrationMarker() {
+  try {
+    localStorage.setItem(PRODUCT_MIGRATION_KEY, '1')
+  } catch {
+    /* 本地存储不可用时忽略 */
+  }
+}
+
+async function loadContent() {
+  loading.value = true
+  loadError.value = ''
+  const [sessionResult, productsResult] = await Promise.allSettled([getSession(), getProducts()])
+  let items = []
+  let loaded = false
+  if (productsResult.status === 'fulfilled') {
+    items = (productsResult.value.items || []).map(normalizeProduct).filter(Boolean)
+    loaded = true
+  } else {
+    loadError.value = productsResult.reason?.message || '产品加载失败，请稍后重试'
+  }
+  canEdit.value = sessionResult.status === 'fulfilled' && Boolean(sessionResult.value?.can_edit?.products)
+
+  if (loaded && canEdit.value && !hasMigrationMarker()) {
+    const legacy = readLegacyProducts()
+    if (legacy !== null) {
+      try {
+        const result = await importLegacyProducts(legacy)
+        items = (result.items || []).map(normalizeProduct).filter(Boolean)
+        setMigrationMarker()
+      } catch {
+        /* 旧浏览器数据导入失败时以后台数据为准，下次加载重试 */
+      }
+    } else {
+      setMigrationMarker()
+    }
+  }
+
+  products.value = items
+  loading.value = false
+}
+
 const activeCat = ref('all')
 const keyword = ref('')
 const selected = ref(null)
@@ -155,15 +160,8 @@ function countOf(key) {
   return key === 'all' ? products.value.length : products.value.filter((p) => p.catKey === key).length
 }
 
-function persistProducts() {
-  try {
-    localStorage.setItem(PRODUCT_STORAGE_KEY, JSON.stringify(products.value))
-  } catch {
-    /* 本地存储不可用时仅保留本次会话修改 */
-  }
-}
-
 function openCreate() {
+  if (!canEdit.value) return
   editingId.value = null
   Object.assign(editorDraft, {
     name: '',
@@ -179,6 +177,7 @@ function openCreate() {
 }
 
 function openEdit(p) {
+  if (!canEdit.value) return
   selected.value = null
   editingId.value = p.id
   Object.assign(editorDraft, {
@@ -207,7 +206,12 @@ function parseFeatures(text) {
     .filter((f) => f.label)
 }
 
-function saveProduct() {
+async function saveProduct() {
+  if (saving.value) return
+  if (!canEdit.value) {
+    editorError.value = '请先登录后台管理员账号'
+    return
+  }
   const name = editorDraft.name.trim()
   const summary = editorDraft.summary.trim()
   if (!name) {
@@ -219,36 +223,68 @@ function saveProduct() {
     return
   }
   const cat = categories.find((c) => c.key === editorDraft.catKey) || categories[1]
-  const payload = normalizeProduct({
-    id: editingId.value || undefined,
+  const payload = {
     name,
-    category: cat.label,
     catKey: cat.key,
     icon: editorDraft.icon,
-    tag: editorDraft.tag,
+    tag: String(editorDraft.tag || '').trim(),
     summary,
     features: parseFeatures(editorDraft.featuresText),
     points: String(editorDraft.pointsText || '')
       .split('\n')
       .map((line) => line.trim())
       .filter(Boolean),
-  })
-  if (editingId.value) {
-    const idx = products.value.findIndex((p) => p.id === editingId.value)
-    if (idx !== -1) products.value[idx] = payload
-  } else {
-    products.value.unshift(payload)
   }
-  persistProducts()
-  editorOpen.value = false
-  editorError.value = ''
+  saving.value = true
+  try {
+    const result = editingId.value
+      ? await updateProduct(editingId.value, payload)
+      : await createProduct(payload)
+    const savedProduct = normalizeProduct(result.item)
+    if (!savedProduct) throw new Error('服务器返回的数据格式不正确')
+    if (editingId.value) {
+      const idx = products.value.findIndex((p) => p.id === editingId.value)
+      if (idx !== -1) products.value[idx] = savedProduct
+      else products.value.unshift(savedProduct)
+    } else {
+      products.value.unshift(savedProduct)
+    }
+    editorOpen.value = false
+    editorError.value = ''
+  } catch (err) {
+    editorError.value = err?.message || '保存失败，请稍后重试'
+  } finally {
+    saving.value = false
+  }
 }
 
-function removeProduct(p) {
-  if (!window.confirm(`确定删除产品“${p.name}”吗？`)) return
-  products.value = products.value.filter((item) => item.id !== p.id)
-  if (selected.value?.id === p.id) selected.value = null
-  persistProducts()
+function askRemoveProduct(product) {
+  if (!canEdit.value) return
+  deleteError.value = ''
+  deleteTarget.value = product
+}
+
+function closeDeleteDialog() {
+  if (deleting.value) return
+  deleteTarget.value = null
+  deleteError.value = ''
+}
+
+async function confirmRemoveProduct() {
+  const product = deleteTarget.value
+  if (!product || deleting.value || !canEdit.value) return
+  deleting.value = true
+  deleteError.value = ''
+  try {
+    await deleteProduct(product.id)
+    products.value = products.value.filter((item) => item.id !== product.id)
+    if (selected.value?.id === product.id) selected.value = null
+    deleteTarget.value = null
+  } catch (err) {
+    deleteError.value = err?.message || '删除失败，请稍后重试'
+  } finally {
+    deleting.value = false
+  }
 }
 
 const strengths = [
@@ -257,12 +293,16 @@ const strengths = [
   { icon: 'shield', title: '开放可集成', desc: '标准化接口与模块化硬件，可与既有育苗设施平滑衔接。' },
 ]
 
-watch([selected, editorOpen], ([sel, editing]) => {
-  document.body.style.overflow = sel || editing ? 'hidden' : ''
+watch([selected, editorOpen, deleteTarget], ([sel, editing, target]) => {
+  document.body.style.overflow = sel || editing || target ? 'hidden' : ''
 })
 
 function onKeydown(e) {
   if (e.key !== 'Escape') return
+  if (deleteTarget.value) {
+    if (!deleting.value) closeDeleteDialog()
+    return
+  }
   if (editorOpen.value) {
     editorOpen.value = false
     return
@@ -271,6 +311,8 @@ function onKeydown(e) {
 }
 
 window.addEventListener('keydown', onKeydown)
+
+onMounted(loadContent)
 
 onUnmounted(() => {
   window.removeEventListener('keydown', onKeydown)
@@ -327,11 +369,25 @@ onUnmounted(() => {
                 <UiIcon name="close" :size="14" />
               </button>
             </label>
-            <button class="btn btn-primary btn-sm" type="button" @click="openCreate">
+            <button v-if="canEdit" class="btn btn-primary btn-sm" type="button" @click="openCreate">
               <UiIcon name="spark" :size="15" />新增产品
             </button>
           </div>
         </div>
+        <div v-if="loading" class="empty-results glass rise">
+          <UiIcon name="spark" :size="26" />
+          <h3>正在加载产品</h3>
+          <p>正在读取后台数据，请稍候…</p>
+        </div>
+
+        <div v-else-if="loadError" class="empty-results glass rise">
+          <UiIcon name="alert" :size="26" />
+          <h3>产品加载失败</h3>
+          <p>{{ loadError }}</p>
+          <button class="btn btn-primary btn-sm" type="button" @click="loadContent">重新加载</button>
+        </div>
+
+        <template v-else>
         <p class="result-hint result-row">
           共 {{ filtered.length }} 款产品
           <template v-if="keyword">，关键词“{{ keyword }}”</template>
@@ -362,11 +418,11 @@ onUnmounted(() => {
               <button class="btn btn-ghost btn-sm" @click="selected = p">
                 了解详情 <UiIcon name="arrow-right" :size="14" />
               </button>
-              <div class="card-actions">
+              <div v-if="canEdit" class="card-actions">
                 <button class="action-btn" type="button" :aria-label="`编辑 ${p.name}`" @click="openEdit(p)">
                   <UiIcon name="sliders" :size="13" />编辑
                 </button>
-                <button class="action-btn danger" type="button" :aria-label="`删除 ${p.name}`" @click="removeProduct(p)">
+                <button class="action-btn danger" type="button" :aria-label="`删除 ${p.name}`" @click="askRemoveProduct(p)">
                   <UiIcon name="close" :size="13" />删除
                 </button>
               </div>
@@ -377,8 +433,9 @@ onUnmounted(() => {
         <div v-if="!filtered.length" class="empty-results glass rise">
           <UiIcon name="search" :size="26" />
           <h3>没有找到匹配的产品</h3>
-          <p>请调整关键词或分类，或点击“新增产品”添加内容。</p>
+          <p>{{ canEdit ? '请调整关键词或分类，或点击“新增产品”添加内容。' : '请调整关键词或分类。' }}</p>
         </div>
+        </template>
       </div>
     </section>
 
@@ -450,7 +507,7 @@ onUnmounted(() => {
             <div class="modal-foot">
               <div class="modal-actions">
                 <button class="btn btn-ghost btn-sm" @click="selected = null">关闭</button>
-                <button class="btn btn-ghost btn-sm" @click="openEdit(selected)">编辑</button>
+                <button v-if="canEdit" class="btn btn-ghost btn-sm" @click="openEdit(selected)">编辑</button>
                 <RouterLink to="/feedback" class="btn btn-primary btn-sm" @click="selected = null">
                   获取方案 <UiIcon name="arrow-right" :size="14" />
                 </RouterLink>
@@ -530,8 +587,52 @@ onUnmounted(() => {
             <div class="modal-foot">
               <div class="modal-actions">
                 <button class="btn btn-ghost btn-sm" type="button" @click="editorOpen = false">取消</button>
-                <button class="btn btn-primary btn-sm" type="button" @click="saveProduct">
-                  {{ editingId ? '保存修改' : '添加产品' }}
+                <button class="btn btn-primary btn-sm" type="button" :disabled="saving" @click="saveProduct">
+                  {{ saving ? '保存中…' : (editingId ? '保存修改' : '添加产品') }}
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      </Transition>
+    </Teleport>
+
+    <Teleport to="body">
+      <Transition name="modal">
+        <div
+          v-if="deleteTarget"
+          class="modal-mask"
+          role="dialog"
+          aria-modal="true"
+          aria-label="删除产品确认"
+          @click.self="closeDeleteDialog"
+        >
+          <div class="modal glass confirm-modal">
+            <button
+              class="modal-close"
+              type="button"
+              aria-label="关闭删除确认"
+              :disabled="deleting"
+              @click="closeDeleteDialog"
+            >
+              <UiIcon name="close" :size="18" />
+            </button>
+            <div class="confirm-head">
+              <span class="confirm-icon"><UiIcon name="alert" :size="22" /></span>
+              <div>
+                <span class="chip chip-accent">删除确认</span>
+                <h2>确定删除这个产品？</h2>
+              </div>
+            </div>
+            <p class="confirm-desc">将删除产品“{{ deleteTarget.name }}”，删除后前台不再展示。</p>
+            <p v-if="deleteError" class="editor-error confirm-error" role="alert">{{ deleteError }}</p>
+            <div class="modal-foot">
+              <div class="modal-actions">
+                <button class="btn btn-ghost btn-sm" type="button" :disabled="deleting" @click="closeDeleteDialog">
+                  取消
+                </button>
+                <button class="btn confirm-delete-btn btn-sm" type="button" :disabled="deleting" @click="confirmRemoveProduct">
+                  {{ deleting ? '删除中…' : '确认删除' }}
                 </button>
               </div>
             </div>
@@ -916,6 +1017,68 @@ onUnmounted(() => {
   gap: 0.6rem;
 }
 
+.confirm-modal {
+  width: min(440px, 100%);
+}
+
+.confirm-head {
+  display: flex;
+  align-items: center;
+  gap: 0.9rem;
+  padding-right: 2rem;
+}
+
+.confirm-head h2 {
+  margin: 0.4rem 0 0;
+  color: var(--heading);
+  font-size: 1.2rem;
+}
+
+.confirm-icon {
+  display: grid;
+  place-items: center;
+  flex: none;
+  width: 46px;
+  height: 46px;
+  border-radius: 14px;
+  color: var(--danger);
+  background: rgba(220, 38, 38, 0.08);
+  border: 1px solid rgba(220, 38, 38, 0.22);
+}
+
+.confirm-desc {
+  margin: 1.1rem 0 0;
+  color: var(--muted);
+  font-size: 0.9rem;
+  line-height: 1.75;
+}
+
+.confirm-error {
+  margin-top: 0.8rem;
+}
+
+.confirm-delete-btn {
+  background: var(--danger);
+  color: #fff;
+  box-shadow: 0 8px 22px rgba(220, 38, 38, 0.22);
+}
+
+.confirm-delete-btn:hover {
+  background: #b91c1c;
+  box-shadow: 0 12px 28px rgba(220, 38, 38, 0.3);
+}
+
+.confirm-delete-btn:disabled {
+  opacity: 0.65;
+  cursor: not-allowed;
+  transform: none;
+}
+
+.modal-close:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
 .modal-enter-active,
 .modal-leave-active {
   transition: opacity 0.17s ease;
@@ -1080,6 +1243,10 @@ onUnmounted(() => {
 .empty-results p {
   margin: 0;
   font-size: 0.85rem;
+}
+
+.empty-results .btn {
+  margin-top: 0.4rem;
 }
 
 .editor-form {
